@@ -1,70 +1,155 @@
 ﻿import os
-import math
+import time
 import random
 import subprocess
 import threading
 import pygame
-import pymunk
+import chess
+import chess.engine
+import pytchat
 from flask import Flask
 
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 
 WIDTH, HEIGHT = 1280, 720
-FPS = 30
+FPS = 15
 STREAM_URL = os.environ.get("STREAM_URL", "")
-
-COUNTRIES = [
-    ("USA", [(178, 34, 52), (255, 255, 255), (60, 59, 110)]),
-    ("BRA", [(0, 156, 59), (255, 223, 0), (0, 39, 118)]),
-    ("JPN", [(255, 255, 255), (188, 0, 45)]),
-    ("GER", [(0, 0, 0), (221, 0, 0), (255, 206, 0)]),
-    ("FRA", [(0, 35, 149), (255, 255, 255), (237, 41, 57)]),
-    ("MEX", [(0, 104, 71), (255, 255, 255), (206, 17, 38)]),
-    ("UK", [(1, 33, 105), (255, 255, 255), (200, 16, 46)]),
-    ("IND", [(255, 153, 51), (255, 255, 255), (19, 136, 8)]),
-    ("CAN", [(255, 0, 0), (255, 255, 255), (255, 0, 0)]),
-    ("KOR", [(255, 255, 255), (205, 46, 58), (0, 71, 160)]),
-    ("ARG", [(116, 172, 223), (255, 255, 255), (116, 172, 223)]),
-    ("ITA", [(0, 146, 70), (255, 255, 255), (206, 43, 55)]),
-]
+YT_VIDEO_ID = os.environ.get("YT_VIDEO_ID", "")
+VOTE_SECONDS = 15
 
 app = Flask(__name__)
 
 @app.route("/")
 def health():
-    return "24/7 Country Marble Race Live!"
+    return "24/7 YouTube Chat vs Stockfish Live!"
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
 
-def create_3d_marble(radius, colors):
-    surf = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
-    stripe_h = (radius * 2) / len(colors)
-    for y in range(radius * 2):
-        for x in range(radius * 2):
-            dx = x - radius
-            dy = y - radius
-            dist = math.hypot(dx, dy)
-            if dist <= radius:
-                nx, ny = dx / radius, dy / radius
-                        light = max(0.25, nx * -0.4 + ny * -0.5 + nz * 0.85)
-                spec = pow(max(0, nx * -0.5 + ny * -0.6 + nz * 0.7), 18) * 180
-                base_col = colors[min(len(colors) - 1, int(y // stripe_h))]
-                r = min(255, int(base_col[0] * light + spec))
-                g = min(255, int(base_col[1] * light + spec))
-                b = min(255, int(base_col[2] * light + spec))
-                surf.set_at((x, y), (r, g, b, 255))
-    return surf
+board = chess.Board()
+votes = {}
+voters = set()
+last_chatters = []
+chat_wins = 0
+bot_wins = 0
+draws = 0
+lock = threading.Lock()
+
+def youtube_chat_listener():
+    while True:
+        if not YT_VIDEO_ID:
+            time.sleep(10)
+            continue
+        try:
+            chat = pytchat.create(video_id=YT_VIDEO_ID)
+            while chat.is_alive():
+                for c in chat.get().sync_items():
+                    user = c.author.name
+                    msg = c.message.strip()
+                    if not msg:
+                        continue
+                    token = msg.lstrip("!").split()[0]
+                    with lock:
+                        if board.turn == chess.WHITE and user not in voters:
+                            try:
+                                move = board.parse_san(token)
+                                san = board.san(move)
+                                votes[san] = votes.get(san, 0) + 1
+                                voters.add(user)
+                                last_chatters.append(f"{user[:16]}: {san}")
+                                if len(last_chatters) > 6:
+                                    last_chatters.pop(0)
+                            except Exception:
+                                pass
+                time.sleep(1)
+        except Exception:
+            time.sleep(5)
+
+def draw_board(screen, font_piece, font_coord, time_left):
+    screen.fill((22, 25, 34))
+    sq_size = 76
+    ox, oy = 60, 56
+    light_sq = (235, 236, 208)
+    dark_sq = (119, 149, 86)
+    last_move = board.peek() if board.move_stack else None
+
+    for rank in range(8):
+        for file in range(8):
+            sq = chess.square(file, 7 - rank)
+            x = ox + file * sq_size
+            y = oy + rank * sq_size
+            col = light_sq if (rank + file) % 2 == 0 else dark_sq
+            if last_move and sq in (last_move.from_square, last_move.to_square):
+                col = (245, 246, 130) if (rank + file) % 2 == 0 else (185, 202, 67)
+            pygame.draw.rect(screen, col, (x, y, sq_size, sq_size))
+
+            piece = board.piece_at(sq)
+            if piece:
+                sym = piece.symbol()
+                is_white = piece.color == chess.WHITE
+                cx, cy = x + sq_size // 2, y + sq_size // 2
+                bg_c = (250, 250, 250) if is_white else (30, 32, 38)
+                border_c = (40, 40, 40) if is_white else (220, 220, 220)
+                txt_c = (20, 20, 25) if is_white else (245, 245, 250)
+                pygame.draw.circle(screen, bg_c, (cx, cy), 28)
+                pygame.draw.circle(screen, border_c, (cx, cy), 28, 3)
+                lbl = font_piece.render(sym.upper(), True, txt_c)
+                screen.blit(lbl, (cx - lbl.get_width() // 2, cy - lbl.get_height() // 2))
+
+            if file == 0:
+                r_lbl = font_coord.render(str(8 - rank), True, (180, 185, 200))
+                screen.blit(r_lbl, (ox - 24, y + 26))
+            if rank == 7:
+                f_lbl = font_coord.render("abcdefgh"[file], True, (180, 185, 200))
+                screen.blit(f_lbl, (x + 30, oy + 8 * sq_size + 8))
+
+    sx = 710
+    pygame.draw.rect(screen, (30, 34, 46), (sx, 40, 520, 640), border_radius=12)
+
+    title = pygame.font.SysFont("Arial", 28, bold=True).render("YOUTUBE CHAT vs STOCKFISH", True, (255, 215, 0))
+    screen.blit(title, (sx + 25, 60))
+
+    score_txt = font_coord.render(f"CHAT: {chat_wins}   |   BOT: {bot_wins}   |   DRAWS: {draws}", True, (220, 230, 245))
+    screen.blit(score_txt, (sx + 25, 108))
+
+    timer_col = (0, 255, 140) if board.turn == chess.WHITE else (255, 110, 110)
+    turn_str = f"YOUR TURN (WHITE): {max(0, int(time_left))}s" if board.turn == chess.WHITE else "STOCKFISH THINKING..."
+    t_lbl = pygame.font.SysFont("Arial", 24, bold=True).render(turn_str, True, timer_col)
+    screen.blit(t_lbl, (sx + 25, 152))
+
+    hint = font_coord.render("Type any move in chat: e4, Nf3, Bc4, O-O", True, (160, 175, 200))
+    screen.blit(hint, (sx + 25, 190))
+
+    v_title = pygame.font.SysFont("Arial", 20, bold=True).render("LIVE CHAT VOTES:", True, (120, 200, 255))
+    screen.blit(v_title, (sx + 25, 235))
+
+    sorted_v = sorted(votes.items(), key=lambda x: x[1], reverse=True)[:5]
+    if not sorted_v:
+        none_lbl = font_coord.render("Waiting for chat votes (auto-move if 0)...", True, (140, 150, 170))
+        screen.blit(none_lbl, (sx + 25, 270))
+    else:
+        for i, (m_san, cnt) in enumerate(sorted_v):
+            bar_y = 270 + i * 36
+            pygame.draw.rect(screen, (50, 130, 240), (sx + 25, bar_y, min(320, 60 + cnt * 40), 28), border_radius=6)
+            m_lbl = font_coord.render(f"{m_san}  ({cnt} votes)", True, (255, 255, 255))
+            screen.blit(m_lbl, (sx + 35, bar_y + 3))
+
+    c_title = pygame.font.SysFont("Arial", 20, bold=True).render("RECENT VOTERS:", True, (120, 255, 170))
+    screen.blit(c_title, (sx + 25, 470))
+    for i, entry in enumerate(last_chatters):
+        c_lbl = font_coord.render(entry, True, (230, 235, 245))
+        screen.blit(c_lbl, (sx + 25, 505 + i * 26))
 
 def run_stream():
+    global board, votes, voters, chat_wins, bot_wins, draws
     pygame.init()
     screen = pygame.Surface((WIDTH, HEIGHT))
-    font_lg = pygame.font.SysFont("Arial", 32, bold=True)
-    font_sm = pygame.font.SysFont("Arial", 18, bold=True)
+    font_piece = pygame.font.SysFont("Arial", 32, bold=True)
+    font_coord = pygame.font.SysFont("Arial", 18, bold=True)
 
-    marble_sprites = {c[0]: create_3d_marble(20, c[1]) for c in COUNTRIES}
-    wins = {c[0]: 0 for c in COUNTRIES}
+    engine = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
+    engine.configure({"UCI_LimitStrength": True, "UCI_Elo": 1350})
 
     ffmpeg_proc = None
     if STREAM_URL:
@@ -83,112 +168,52 @@ def run_stream():
         ffmpeg_proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
     clock = pygame.time.Clock()
+    turn_start = time.time()
 
     while True:
-        space = pymunk.Space()
-        space.gravity = (0, 650)
+        with lock:
+            if board.is_game_over():
+                res = board.result()
+                if res == "1-0":
+                    chat_wins += 1
+                elif res == "0-1":
+                    bot_wins += 1
+                else:
+                    draws += 1
+                board.reset()
+                votes.clear()
+                voters.clear()
+                turn_start = time.time()
 
-        walls = [
-            ((120, 40), (120, 620)),
-            ((860, 40), (860, 620)),
-            ((120, 620), (430, 690)),
-            ((860, 620), (550, 690)),
-        ]
-        for p1, p2 in walls:
-            seg = pymunk.Segment(space.static_body, p1, p2, 8)
-            seg.elasticity = 0.75
-            seg.friction = 0.1
-            space.add(seg)
+            elapsed = time.time() - turn_start
+            time_left = VOTE_SECONDS - elapsed
 
-        pegs = []
-        for row in range(5):
-            y = 160 + row * 95
-            cols = 6 if row % 2 == 0 else 5
-            offset = 190 if row % 2 == 0 else 245
-            for col in range(cols):
-                x = offset + col * 115 + random.randint(-15, 15)
-                peg = pymunk.Circle(space.static_body, 12, (x, y))
-                peg.elasticity = 0.85
-                space.add(peg)
-                pegs.append((x, y))
+            if board.turn == chess.WHITE and time_left <= 0:
+                if votes:
+                    best_san = max(votes.items(), key=lambda x: x[1])[0]
+                    move = board.parse_san(best_san)
+                else:
+                    move = random.choice(list(board.legal_moves))
+                board.push(move)
+                votes.clear()
+                voters.clear()
 
-        marbles = []
-        shuffled = COUNTRIES[:]
-        random.shuffle(shuffled)
-        for i, (code, _) in enumerate(shuffled):
-            mass = 1
-            radius = 20
-            moment = pymunk.moment_for_circle(mass, 0, radius)
-            body = pymunk.Body(mass, moment)
-            body.position = (180 + (i % 6) * 110 + random.randint(-10, 10), 60 + (i // 6) * 45)
-            shape = pymunk.Circle(body, radius)
-            shape.elasticity = 0.75
-            shape.friction = 0.05
-            space.add(body, shape)
-            marbles.append((code, body))
+            elif board.turn == chess.BLACK and not board.is_game_over():
+                result = engine.play(board, chess.engine.Limit(time=0.4))
+                board.push(result.move)
+                turn_start = time.time()
 
-        winner = None
-        race_frames = 0
+            draw_board(screen, font_piece, font_coord, time_left)
 
-        while not winner and race_frames < FPS * 45:
-            space.step(1.0 / FPS)
-            race_frames += 1
+        if ffmpeg_proc and ffmpeg_proc.stdin:
+            try:
+                ffmpeg_proc.stdin.write(pygame.image.tostring(screen, "RGB"))
+            except BrokenPipeError:
+                break
 
-            screen.fill((18, 22, 34))
-            pygame.draw.rect(screen, (28, 34, 52), (120, 40, 740, 650), border_radius=12)
-
-            for p1, p2 in walls:
-                pygame.draw.line(screen, (90, 170, 255), p1, p2, 10)
-            pygame.draw.line(screen, (0, 255, 130), (430, 690), (550, 690), 8)
-
-            for px, py in pegs:
-                pygame.draw.circle(screen, (10, 12, 20), (px + 4, py + 5), 12)
-                pygame.draw.circle(screen, (220, 230, 250), (px, py), 12)
-                pygame.draw.circle(screen, (255, 255, 255), (px - 4, py - 4), 4)
-
-            for code, body in marbles:
-                bx, by = int(body.position.x), int(body.position.y)
-                pygame.draw.circle(screen, (10, 12, 20), (bx + 5, by + 6), 20)
-                rotated = pygame.transform.rotate(marble_sprites[code], -math.degrees(body.angle))
-                rect = rotated.get_rect(center=(bx, by))
-                screen.blit(rotated, rect)
-                lbl = font_sm.render(code, True, (255, 255, 255))
-                screen.blit(lbl, (bx - lbl.get_width() // 2, by - 34))
-
-                if by >= 680 and not winner:
-                    winner = code
-                    wins[code] += 1
-
-            pygame.draw.rect(screen, (25, 30, 46), (890, 40, 360, 650), border_radius=12)
-            title = font_lg.render("WORLD CUP 24/7", True, (255, 215, 0))
-            screen.blit(title, (935, 65))
-
-            sorted_wins = sorted(wins.items(), key=lambda x: x[1], reverse=True)
-            for idx, (c_code, count) in enumerate(sorted_wins):
-                row_y = 130 + idx * 42
-                txt = font_sm.render(f"#{idx+1}  {c_code}  -  {count} WINS", True, (235, 240, 255))
-                screen.blit(txt, (925, row_y))
-
-            if winner:
-                banner = font_lg.render(f"WINNER: {winner}!", True, (0, 255, 130))
-                screen.blit(banner, (380, 320))
-
-            if ffmpeg_proc and ffmpeg_proc.stdin:
-                try:
-                    ffmpeg_proc.stdin.write(pygame.image.tostring(screen, "RGB"))
-                except BrokenPipeError:
-                    break
-
-            clock.tick(FPS)
-
-        for _ in range(FPS * 3):
-            if ffmpeg_proc and ffmpeg_proc.stdin:
-                try:
-                    ffmpeg_proc.stdin.write(pygame.image.tostring(screen, "RGB"))
-                except BrokenPipeError:
-                    break
-            clock.tick(FPS)
+        clock.tick(FPS)
 
 if __name__ == "__main__":
     threading.Thread(target=run_web, daemon=True).start()
+    threading.Thread(target=youtube_chat_listener, daemon=True).start()
     run_stream()
