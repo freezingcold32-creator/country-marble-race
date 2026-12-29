@@ -13,8 +13,8 @@ os.environ["SDL_VIDEODRIVER"] = "dummy"
 
 WIDTH, HEIGHT = 1280, 720
 FPS = 15
-STREAM_URL = os.environ.get("STREAM_URL", "")
-YT_VIDEO_ID = os.environ.get("YT_VIDEO_ID", "")
+STREAM_URL = os.environ.get("STREAM_URL", "").strip()
+YT_VIDEO_ID = os.environ.get("YT_VIDEO_ID", "").strip()
 VOTE_SECONDS = 15
 
 app = Flask(__name__)
@@ -66,7 +66,81 @@ def youtube_chat_listener():
         except Exception:
             time.sleep(5)
 
-def draw_board(screen, font_piece, font_coord, time_left):
+def create_piece_surfaces(sq_size):
+    surfaces = {}
+    s = sq_size
+    for is_white in [True, False]:
+        fill = (248, 248, 252) if is_white else (28, 30, 36)
+        outline = (22, 24, 30) if is_white else (235, 238, 245)
+        accent = (195, 200, 212) if is_white else (85, 92, 110)
+
+        for p_type in ["P", "R", "N", "B", "Q", "K"]:
+            surf = pygame.Surface((s, s), pygame.SRCALPHA)
+            shadow = pygame.Surface((s, s), pygame.SRCALPHA)
+
+            def draw_poly(pts, w=3):
+                pygame.draw.polygon(shadow, (0, 0, 0, 85), [(x + 2, y + 3) for x, y in pts])
+                pygame.draw.polygon(surf, fill, pts)
+                pygame.draw.polygon(surf, outline, pts, w)
+
+            def draw_circ(cx, cy, r, w=3):
+                pygame.draw.circle(shadow, (0, 0, 0, 85), (cx + 2, cy + 3), r)
+                pygame.draw.circle(surf, fill, (cx, cy), r)
+                pygame.draw.circle(surf, outline, (cx, cy), r, w)
+
+            base_pts = [(20, 66), (56, 66), (52, 58), (24, 58)]
+
+            if p_type == "P":
+                draw_poly(base_pts)
+                draw_poly([(27, 58), (49, 58), (43, 37), (33, 37)])
+                draw_circ(38, 28, 11)
+            elif p_type == "R":
+                draw_poly(base_pts)
+                draw_poly([(26, 58), (50, 58), (48, 27), (28, 27)])
+                battlements = [
+                    (23, 27), (23, 16), (29, 16), (29, 21),
+                    (35, 21), (35, 16), (41, 16), (41, 21),
+                    (47, 21), (47, 16), (53, 16), (53, 27)
+                ]
+                draw_poly(battlements)
+            elif p_type == "N":
+                draw_poly(base_pts)
+                horse_pts = [
+                    (25, 58), (51, 58), (49, 40), (45, 25),
+                    (39, 14), (35, 20), (22, 27), (24, 34),
+                    (34, 33), (30, 44)
+                ]
+                draw_poly(horse_pts)
+                pygame.draw.circle(surf, outline, (34, 24), 2)
+            elif p_type == "B":
+                draw_poly(base_pts)
+                mitre_pts = [(26, 58), (50, 58), (46, 36), (38, 20), (30, 36)]
+                draw_poly(mitre_pts)
+                draw_circ(38, 15, 4, 2)
+                pygame.draw.line(surf, accent, (34, 33), (42, 41), 3)
+            elif p_type == "Q":
+                draw_poly(base_pts)
+                crown_pts = [
+                    (25, 58), (51, 58), (56, 25), (46, 37),
+                    (38, 20), (30, 37), (20, 25)
+                ]
+                draw_poly(crown_pts)
+                for cx, cy in [(20, 23), (38, 18), (56, 23)]:
+                    draw_circ(cx, cy, 3, 2)
+            elif p_type == "K":
+                draw_poly(base_pts)
+                king_pts = [(25, 58), (51, 58), (54, 30), (38, 25), (22, 30)]
+                draw_poly(king_pts)
+                pygame.draw.line(surf, outline, (38, 10), (38, 24), 4)
+                pygame.draw.line(surf, outline, (32, 16), (44, 16), 4)
+
+            final_surf = pygame.Surface((s, s), pygame.SRCALPHA)
+            final_surf.blit(shadow, (0, 0))
+            final_surf.blit(surf, (0, 0))
+            surfaces[p_type if is_white else p_type.lower()] = final_surf
+    return surfaces
+
+def draw_board(screen, piece_sprites, font_coord, time_left):
     screen.fill((22, 25, 34))
     sq_size = 76
     ox, oy = 60, 56
@@ -86,16 +160,7 @@ def draw_board(screen, font_piece, font_coord, time_left):
 
             piece = board.piece_at(sq)
             if piece:
-                sym = piece.symbol()
-                is_white = piece.color == chess.WHITE
-                cx, cy = x + sq_size // 2, y + sq_size // 2
-                bg_c = (250, 250, 250) if is_white else (30, 32, 38)
-                border_c = (40, 40, 40) if is_white else (220, 220, 220)
-                txt_c = (20, 20, 25) if is_white else (245, 245, 250)
-                pygame.draw.circle(screen, bg_c, (cx, cy), 28)
-                pygame.draw.circle(screen, border_c, (cx, cy), 28, 3)
-                lbl = font_piece.render(sym.upper(), True, txt_c)
-                screen.blit(lbl, (cx - lbl.get_width() // 2, cy - lbl.get_height() // 2))
+                screen.blit(piece_sprites[piece.symbol()], (x, y))
 
             if file == 0:
                 r_lbl = font_coord.render(str(8 - rank), True, (180, 185, 200))
@@ -145,8 +210,8 @@ def run_stream():
     global board, votes, voters, chat_wins, bot_wins, draws
     pygame.init()
     screen = pygame.Surface((WIDTH, HEIGHT))
-    font_piece = pygame.font.SysFont("Arial", 32, bold=True)
     font_coord = pygame.font.SysFont("Arial", 18, bold=True)
+    piece_sprites = create_piece_surfaces(76)
 
     engine = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
     engine.configure({"UCI_LimitStrength": True, "UCI_Elo": 1350})
@@ -203,7 +268,7 @@ def run_stream():
                 board.push(result.move)
                 turn_start = time.time()
 
-            draw_board(screen, font_piece, font_coord, time_left)
+            draw_board(screen, piece_sprites, font_coord, time_left)
 
         if ffmpeg_proc and ffmpeg_proc.stdin:
             try:
